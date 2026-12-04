@@ -97,8 +97,7 @@ mkdir -p "$SCRATCH_CSGO"
 ln -snf "$SCRATCH_CSGO" "$POD_CSGO"
 
 # Writable top-level entries live in scratch; everything else in master/csgo is
-# symlinked read-only. (Workshop map downloads land under maps/workshop — if you
-# use workshop maps, add "maps" here and symlink its static children instead.)
+# symlinked read-only.
 WRITABLE="cfg addons logs demos replays console.log"
 is_writable() {
   for w in $WRITABLE; do [ "$1" = "$w" ] && return 0; done
@@ -197,13 +196,35 @@ if [ -n "${CSGO_GAMEMODE:-}" ]; then
   CSGO_GAME_MODE="${CSGO_GAMEMODE##*:}"
 fi
 
+# CSGO_MAP is either an official map name (de_dust2) or a workshop map, written
+# as "ws:<id>", "workshop/<id>[/name]" or a bare numeric workshop id. Workshop
+# maps are launched with +host_workshop_map, which downloads them first.
+MAP="${CSGO_MAP:-de_dust2}"
+WORKSHOP_ID=""
+case "$MAP" in
+  ws:*)        WORKSHOP_ID="${MAP#ws:}" ;;
+  workshop/*)  WORKSHOP_ID="${MAP#workshop/}"; WORKSHOP_ID="${WORKSHOP_ID%%/*}" ;;
+  *[!0-9]* | "") ;;
+  *)           WORKSHOP_ID="$MAP" ;;
+esac
+if [ -n "$WORKSHOP_ID" ]; then
+  case "$WORKSHOP_ID" in
+    *[!0-9]* | "") fail "invalid workshop map id in CSGO_MAP: $MAP" ;;
+  esac
+  MAP_ARGS=( +host_workshop_map "$WORKSHOP_ID" )
+  MAP_DESC="workshop $WORKSHOP_ID"
+else
+  MAP_ARGS=( +map "$MAP" )
+  MAP_DESC="$MAP"
+fi
+
 args=(
   -dedicated -console -usercon
   +ip "${CSGO_IP:-0.0.0.0}"
   -port "$PORT"
   +game_type "${CSGO_GAME_TYPE:-0}"
   +game_mode "${CSGO_GAME_MODE:-1}"
-  +map "${CSGO_MAP:-de_dust2}"
+  "${MAP_ARGS[@]}"
 )
 [ -n "${CSGO_MAX_PLAYERS:-}" ] && args+=( +sv_visiblemaxplayers "$CSGO_MAX_PLAYERS" )
 [ -n "${CSGO_HOSTNAME:-}" ]    && args+=( +hostname "$CSGO_HOSTNAME" )
@@ -241,5 +262,5 @@ fi
 export LD_LIBRARY_PATH="$POD_GAME/bin/linuxsteamrt64:$POD_GAME/csgo/bin/linuxsteamrt64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 cd "$POD_GAME"
-log "launching cs2 on port $PORT (map ${CSGO_MAP:-de_dust2})"
+log "launching cs2 on port $PORT (map $MAP_DESC)"
 exec "$CS2_BIN" "${args[@]}"

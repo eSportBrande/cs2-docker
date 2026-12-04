@@ -19,7 +19,8 @@ One shared copy of the game serves every Kubernetes Worker Node, and no server c
 | `CSGO_PORT` | **allocated** external port; the game binds this (injected by the operator via `${port:game}`) |
 | `CSGO_RCON_PASSWORD` | RCON password (from a Secret) — required |
 | `CSGO_GSLT` | Steam game-server login token; omitted → LAN-only (`+sv_lan 1`) |
-| `CSGO_MAP`, `CSGO_GAME_TYPE`, `CSGO_GAME_MODE`, `CSGO_HOSTNAME`, `CSGO_MAX_PLAYERS` | match settings |
+| `CSGO_MAP` | official map name (`de_dust2`) or a workshop map: `ws:<id>`, `workshop/<id>` or a bare numeric id. Workshop maps start with `+host_workshop_map` |
+| `CSGO_GAME_TYPE`, `CSGO_GAME_MODE`, `CSGO_HOSTNAME`, `CSGO_MAX_PLAYERS` | match settings |
 | `CSGO_TV_ENABLE`, `CSGO_TV_PORT` | GOTV |
 | `CSGO_PARAMS` | free-form passthrough |
 
