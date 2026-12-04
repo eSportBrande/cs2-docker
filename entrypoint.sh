@@ -180,6 +180,31 @@ run_setup_steps() {
 }
 ( cd "$POD_GAME" && run_setup_steps )
 
+# ---- extra cfg that survives map loads ------------------------------------
+# CS2 resets all game convars on every map load and then re-runs server.cfg and
+# gamemode_<mode>_server.cfg, so a +exec on the command line is wiped. When
+# CSGO_EXEC_CFG names a cfg (for example "aim"), append "exec <name>" to this
+# server's copy of the gamemode cfg so it is applied after every map load.
+# Only the per-server scratch copy is touched, never the shared master.
+if [ -n "${CSGO_EXEC_CFG:-}" ]; then
+  case "$CSGO_EXEC_CFG" in
+    *[!A-Za-z0-9_-]*) fail "invalid CSGO_EXEC_CFG: $CSGO_EXEC_CFG" ;;
+  esac
+  case "${CSGO_GAMEMODE:-0:1}" in
+    0:0) GM_CFG=gamemode_casual_server.cfg ;;
+    0:1) GM_CFG=gamemode_competitive_server.cfg ;;
+    0:2) GM_CFG=gamemode_scrimcomp2v2_server.cfg ;;
+    1:2) GM_CFG=gamemode_deathmatch_server.cfg ;;
+    *)   fail "CSGO_EXEC_CFG is not supported for CSGO_GAMEMODE=$CSGO_GAMEMODE" ;;
+  esac
+  GM_CFG_PATH="$POD_CSGO/cfg/$GM_CFG"
+  if [ -L "$GM_CFG_PATH" ]; then
+    cp --remove-destination "$(readlink -f "$GM_CFG_PATH")" "$GM_CFG_PATH"
+  fi
+  printf '\nexec %s\n' "$CSGO_EXEC_CFG" >> "$GM_CFG_PATH"
+  log "will exec $CSGO_EXEC_CFG after every map load (via $GM_CFG)"
+fi
+
 # ---- assemble the launch command -------------------------------------------
 # CS2 dedicated server binary (64-bit). The exact runtime wiring (Steam Linux
 # Runtime) must be validated on a real node — see README.
@@ -196,9 +221,40 @@ if [ -n "${CSGO_GAMEMODE:-}" ]; then
   CSGO_GAME_MODE="${CSGO_GAMEMODE##*:}"
 fi
 
+# Minimal Source RCON client over bash /dev/tcp (the image has no rcon tool).
+# Packet: int32 size, int32 id, int32 type, body, 0x00, 0x00 (little endian);
+# type 3 = auth, type 2 = exec command. Prints the printable part of the reply.
+le32() { printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $(($1 & 255)) $((($1 >> 8) & 255)) $((($1 >> 16) & 255)) $((($1 >> 24) & 255)))"; }
+rcon_packet() { le32 $((${#3} + 10)); le32 "$1"; le32 "$2"; printf '%s\0\0' "$3"; }
+rcon_send() {
+  local host="$1" port="$2" pass="$3" cmd="$4"
+  exec 3<>"/dev/tcp/$host/$port" || return 1
+  { rcon_packet 1 3 "$pass"; rcon_packet 2 2 "$cmd"; } >&3
+  # timeout always ends this read (the server keeps the socket open) and exits 124.
+  timeout 3 cat <&3 | tr -c '[:print:]\n' ' ' || true
+  exec 3>&-
+}
+
+# Switch a freshly booted server to a workshop map. CS2 only brings Steam up
+# while loading its first map, so +host_workshop_map on the command line hangs
+# before Steam is ready (verified: the server stalls after "execing"). Boot on an
+# official map instead, wait until that map is active, then send
+# host_workshop_map over RCON, the same way lo3 switches maps.
+workshop_switch() {
+  local id="$1" i out
+  set +e
+  for i in $(seq 1 120); do
+    out="$(rcon_send 127.0.0.1 "$PORT" "$CSGO_RCON_PASSWORD" status 2>/dev/null)" || out=""
+    case "$out" in *spawngroup*) break ;; esac
+    sleep 3
+  done
+  log "switching to workshop map $id"
+  rcon_send 127.0.0.1 "$PORT" "$CSGO_RCON_PASSWORD" "host_workshop_map $id" > /dev/null 2>&1 \
+    || log "workshop switch failed: could not reach RCON"
+}
+
 # CSGO_MAP is either an official map name (de_dust2) or a workshop map, written
-# as "ws:<id>", "workshop/<id>[/name]" or a bare numeric workshop id. Workshop
-# maps are launched with +host_workshop_map, which downloads them first.
+# as "ws:<id>", "workshop/<id>[/name]" or a bare numeric workshop id.
 MAP="${CSGO_MAP:-de_dust2}"
 WORKSHOP_ID=""
 case "$MAP" in
@@ -211,8 +267,8 @@ if [ -n "$WORKSHOP_ID" ]; then
   case "$WORKSHOP_ID" in
     *[!0-9]* | "") fail "invalid workshop map id in CSGO_MAP: $MAP" ;;
   esac
-  MAP_ARGS=( +host_workshop_map "$WORKSHOP_ID" )
-  MAP_DESC="workshop $WORKSHOP_ID"
+  MAP_ARGS=( +map "${CSGO_WORKSHOP_BOOT_MAP:-de_dust2}" )
+  MAP_DESC="workshop $WORKSHOP_ID (booting on ${CSGO_WORKSHOP_BOOT_MAP:-de_dust2})"
 else
   MAP_ARGS=( +map "$MAP" )
   MAP_DESC="$MAP"
@@ -263,4 +319,6 @@ export LD_LIBRARY_PATH="$POD_GAME/bin/linuxsteamrt64:$POD_GAME/csgo/bin/linuxste
 
 cd "$POD_GAME"
 log "launching cs2 on port $PORT (map $MAP_DESC)"
+# Runs in the background and keeps going after exec replaces this shell.
+[ -n "$WORKSHOP_ID" ] && { workshop_switch "$WORKSHOP_ID" & }
 exec "$CS2_BIN" "${args[@]}"
