@@ -180,12 +180,9 @@ run_setup_steps() {
 }
 ( cd "$POD_GAME" && run_setup_steps )
 
-# ---- extra cfg that survives map loads ------------------------------------
-# CS2 resets all game convars on every map load and then re-runs server.cfg and
-# gamemode_<mode>_server.cfg, so a +exec on the command line is wiped. When
-# CSGO_EXEC_CFG names a cfg (for example "aim"), append "exec <name>" to this
-# server's copy of the gamemode cfg so it is applied after every map load.
-# Only the per-server scratch copy is touched, never the shared master.
+# ---- extra cfg exec'd after every map load ---------------------------------
+# A map load resets convars, so +exec on the command line is lost. Append
+# "exec $CSGO_EXEC_CFG" to the scratch copy of the gamemode cfg instead.
 if [ -n "${CSGO_EXEC_CFG:-}" ]; then
   case "$CSGO_EXEC_CFG" in
     *[!A-Za-z0-9_-]*) fail "invalid CSGO_EXEC_CFG: $CSGO_EXEC_CFG" ;;
@@ -221,25 +218,21 @@ if [ -n "${CSGO_GAMEMODE:-}" ]; then
   CSGO_GAME_MODE="${CSGO_GAMEMODE##*:}"
 fi
 
-# Minimal Source RCON client over bash /dev/tcp (the image has no rcon tool).
-# Packet: int32 size, int32 id, int32 type, body, 0x00, 0x00 (little endian);
-# type 3 = auth, type 2 = exec command. Prints the printable part of the reply.
+# Minimal Source RCON client over /dev/tcp. Packet: le32 size, id, type, body, 2x NUL.
+# Type 3 = auth, 2 = command.
 le32() { printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $(($1 & 255)) $((($1 >> 8) & 255)) $((($1 >> 16) & 255)) $((($1 >> 24) & 255)))"; }
 rcon_packet() { le32 $((${#3} + 10)); le32 "$1"; le32 "$2"; printf '%s\0\0' "$3"; }
 rcon_send() {
   local host="$1" port="$2" pass="$3" cmd="$4"
   exec 3<>"/dev/tcp/$host/$port" || return 1
   { rcon_packet 1 3 "$pass"; rcon_packet 2 2 "$cmd"; } >&3
-  # timeout always ends this read (the server keeps the socket open) and exits 124.
+  # The server keeps the socket open, so timeout ends the read (exit 124).
   timeout 3 cat <&3 | tr -c '[:print:]\n' ' ' || true
   exec 3>&-
 }
 
-# Switch a freshly booted server to a workshop map. CS2 only brings Steam up
-# while loading its first map, so +host_workshop_map on the command line hangs
-# before Steam is ready (verified: the server stalls after "execing"). Boot on an
-# official map instead, wait until that map is active, then send
-# host_workshop_map over RCON, the same way lo3 switches maps.
+# +host_workshop_map on the command line hangs: Steam starts during the first
+# map load. Boot on an official map, wait until it is active, then switch over RCON.
 workshop_switch() {
   local id="$1" i out
   set +e
@@ -253,8 +246,7 @@ workshop_switch() {
     || log "workshop switch failed: could not reach RCON"
 }
 
-# CSGO_MAP is either an official map name (de_dust2) or a workshop map, written
-# as "ws:<id>", "workshop/<id>[/name]" or a bare numeric workshop id.
+# CSGO_MAP: official map name, or workshop as "ws:<id>", "workshop/<id>[/name]" or "<id>".
 MAP="${CSGO_MAP:-de_dust2}"
 WORKSHOP_ID=""
 case "$MAP" in
@@ -319,6 +311,6 @@ export LD_LIBRARY_PATH="$POD_GAME/bin/linuxsteamrt64:$POD_GAME/csgo/bin/linuxste
 
 cd "$POD_GAME"
 log "launching cs2 on port $PORT (map $MAP_DESC)"
-# Runs in the background and keeps going after exec replaces this shell.
+# Background job; survives the exec.
 [ -n "$WORKSHOP_ID" ] && { workshop_switch "$WORKSHOP_ID" & }
 exec "$CS2_BIN" "${args[@]}"
